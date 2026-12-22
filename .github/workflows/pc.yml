@@ -3,6 +3,8 @@ on:
   push:
     branches: [pc-app]
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   windows:
     runs-on: windows-2022
@@ -24,12 +26,16 @@ jobs:
           rc=0; timeout 300 pc/build/FM1Sampler.exe --selftest "$(cygpath -w "$PWD/selftest")" || rc=$?
           cat selftest/selftest.txt || true
           exit $rc
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: fm1sampler-windows
-          retention-days: 1
-          path: |
-            pc/build/FM1Sampler.exe
-            selftest/*.txt
-            selftest/*.png
+      # A draft release: only people with write access to this repository can see or download it,
+      # because the creator's code inside the .exe carries no licence to publish it.
+      - name: Package for the owner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p out/zip
+          cp pc/build/FM1Sampler.exe out/zip/
+          sed 's/$/\r/' pc/README-friend.txt > "out/zip/READ ME FIRST.txt"
+          gh release download sloop-sampler-2 -p install-sloop-sampler.html -D out/zip
+          (cd out/zip && 7z a -tzip -mx=9 ../FM1Sampler-Windows.zip . > /dev/null)
+          gh release create "pc-$GITHUB_RUN_NUMBER" out/FM1Sampler-Windows.zip selftest/screen.png selftest/screen-narrow.png \
+            --draft --title "Windows app, build $GITHUB_RUN_NUMBER" --notes "Private draft. FM-1 link and sound output not yet tried on real Windows hardware." --target "$GITHUB_SHA"
