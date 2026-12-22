@@ -21,11 +21,11 @@ jobs:
       - name: Get the JieLi compiler and SDK
         run: |
           python3 -m pip install -q Pillow
-          "$RUNNER_TEMP/sloop/tools/get_toolchain.sh"
+          sh "$RUNNER_TEMP/sloop/tools/get_toolchain.sh"
           git clone -q --depth 1 --branch AC79NN_SDK_V1.2.1_2023-12-13 https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK.git "$HOME/fw-AC79_AIoT_SDK"
       - name: Build
         working-directory: ${{ runner.temp }}/sloop
-        run: ./build.sh
+        run: sh build.sh
       # Some of SLOOP's own tests fail without any change, so compare against an unchanged copy:
       # the build stops only for a test that controller mode breaks.
       - name: SLOOP's tests and the controller mode test
@@ -35,14 +35,14 @@ jobs:
           suite() {
             sed -i 's/^run() { echo "== $1"; shift; "$@" || fail=1; }$/run() { echo "== $1"; n="$1"; shift; "$@" || { fail=1; echo "$n" >> build\/failed.txt; }; }/' "$1/tests/run_tests.sh"
             grep -q 'failed.txt' "$1/tests/run_tests.sh"
-            (cd "$1" && tests/run_tests.sh 2>&1) | tee "$1.log" || true
+            (cd "$1" && sh tests/run_tests.sh 2>&1) | tee "$1.log" || true
             grep -qE '^(ALL HOST TESTS PASSED|HOST TESTS FAILED)$' "$1.log"   # the suite ran to its end
             touch "$1/build/failed.txt"
           }
           suite sloop
           if [ -s sloop/build/failed.txt ]; then
             git clone -q https://github.com/isod89/sloop-fm1 base && git -C base checkout -q "$SLOOP_COMMIT"
-            (cd base && ./build.sh)
+            (cd base && sh build.sh)
             suite base
             echo "--- failing with controller mode:"; cat sloop/build/failed.txt
             echo "--- failing without it:"; cat base/build/failed.txt
