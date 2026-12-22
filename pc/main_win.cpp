@@ -11,6 +11,7 @@ using std::max;
 using std::min;
 #include <gdiplus.h>
 #include <initguid.h>
+#include <knownfolders.h>
 #include <audioclient.h>
 #include <avrt.h>
 #include <commdlg.h>
