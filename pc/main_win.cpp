@@ -488,7 +488,7 @@ struct View {
     Gdiplus::FontFamily family{L"Consolas"};
 
     void layout(int w, int h) {
-        scale = max(0.1f, min(h / 400.f, w / 760.f));
+        scale = max(0.1f, min(h / 400.f, w / 860.f));   // narrower than 860 units, the fourth knob is cut off
         offY = (h - 400.f * scale) / 2.f;
     }
     Gdiplus::Font* font(float px, bool bold) {
