@@ -1,0 +1,35 @@
+name: Build the Windows app
+on:
+  push:
+    branches: [pc-app]
+  workflow_dispatch:
+jobs:
+  windows:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      # The app's own source is not stored in this repository (it carries no licence): fetch it from its author.
+      - name: Get the creator's app (v0.37)
+        run: |
+          git clone -q https://github.com/ferluht/fm1-sampler creator
+          git -C creator checkout -q 1de7473e902cd1010982d841cfab2952bb3ba2f9
+      - name: Build
+        run: PATH="/c/mingw64/bin:$PATH" sh pc/build.sh creator
+      - name: Self-test
+        run: |
+          mkdir selftest
+          rc=0; timeout 300 pc/build/FM1Sampler.exe --selftest "$(cygpath -w "$PWD/selftest")" || rc=$?
+          cat selftest/selftest.txt || true
+          exit $rc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fm1sampler-windows
+          retention-days: 1
+          path: |
+            pc/build/FM1Sampler.exe
+            selftest/*.txt
+            selftest/*.png
