@@ -13,7 +13,12 @@ final class Engine {
     interface Listener { void status(String text); }
 
     static final int RATE = 48000;
-    private static final int BARS = 4, BEATS = BARS * 4;
+    static final int IDLE = 0, COUNT_IN = 1, RECORDING = 2, PLAYING = 3;
+    private volatile int state = IDLE;
+    private volatile float level = 1f;
+    private volatile float[] peaks;
+    private volatile long anchorNs, loopNs;
+    private int beats = 16, loopBpm;
 
     private final AudioManager audio;
     private final MidiManager midi;
@@ -38,6 +43,43 @@ final class Engine {
     }
 
     void setShiftMs(int ms) { shiftMs = ms; }
+    void setLevel(float v) { level = v; }
+    int state() { return state; }
+    boolean hasLoop() { return loop != null; }
+    int loopBpm() { return loopBpm; }
+    /** Loudest sample in each slice of the loop, 0 to 1, for drawing. */
+    float[] peaks() { return peaks; }
+
+    /** 0 to 1 through the loop, or through the take being recorded. */
+    float progress() {
+        long len = loopNs;
+        if ((state != PLAYING && state != RECORDING) || len <= 0) return 0;
+        return Math.floorMod(System.nanoTime() - anchorNs, len) / (float) len;
+    }
+
+    void clear() {
+        stop();
+        loop = null;
+        peaks = null;
+        say("Loop cleared");
+    }
+
+    /** Start the FM-1 again from the top, with the loop in the same place as when recorded. */
+    void replay() {
+        stop();
+        if (loop == null) { say("No loop yet. Press record."); return; }
+        if (port == null) { say("Connect the FM-1 first."); return; }
+        bpm = loopBpm;
+        startNs = System.nanoTime() + LoopMath.NS / 2;
+        anchorNs = startNs + 4 * LoopMath.beatNs(bpm);
+        running = true;
+        state = PLAYING;
+        clockThread = new Thread(this::clock, "clock");
+        playThread = new Thread(() -> play(anchorNs, loopNs), "play");
+        clockThread.start();
+        playThread.start();
+        say("Playing");
+    }
 
     private void say(String text) { main.post(() -> listener.status(text)); }
 
@@ -93,7 +135,7 @@ final class Engine {
     }
 
     @SuppressLint("MissingPermission")
-    void record(int tempo) {
+    void record(int tempo, int bars) {
         stop();
         AudioDeviceInfo in = usbInput();
         if (in == null || port == null) {
@@ -101,6 +143,7 @@ final class Engine {
             return;
         }
         bpm = tempo;
+        beats = bars * 4;
         AudioFormat format = new AudioFormat.Builder()
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                 .setSampleRate(RATE)
@@ -121,6 +164,11 @@ final class Engine {
         // Half a second for the stream to settle, then Start.
         startNs = System.nanoTime() + LoopMath.NS / 2;
         clockThread = new Thread(this::clock, "clock");
+        anchorNs = startNs + 4 * LoopMath.beatNs(bpm);
+        loopNs = beats * LoopMath.beatNs(bpm);
+        loop = null;
+        peaks = null;
+        state = COUNT_IN;
         recordThread = new Thread(() -> capture(rec), "record");
         clockThread.start();
         recordThread.start();
@@ -143,7 +191,7 @@ final class Engine {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
         long beat = LoopMath.beatNs(bpm);
         long from = startNs + 4 * beat;            // one bar count-in
-        long to = from + BEATS * beat;
+        long to = from + beats * beat;
         int capacity = (int) ((to - startNs + 2 * LoopMath.NS) * RATE / LoopMath.NS);
         short[] all = new short[capacity * 2];
         short[] block = new short[960];
@@ -162,8 +210,8 @@ final class Engine {
                 if (b != lastBeat && b >= 0) {
                     lastBeat = b;
                     if (b < 4) say("Count-in " + (b + 1));
-                    else if (b < 4 + BEATS) say("RECORDING bar " + ((b - 4) / 4 + 1)
-                            + " beat " + (b % 4 + 1));
+                    else if (b < 4 + beats) { state = RECORDING; say("Recording bar " + ((b - 4) / 4 + 1)
+                            + " beat " + (b % 4 + 1)); }
                 }
                 if (rec.getTimestamp(ts, AudioTimestamp.TIMEBASE_MONOTONIC)
                         == AudioRecord.SUCCESS) {
@@ -185,14 +233,23 @@ final class Engine {
             int peak = 0;
             for (short s : take) peak = Math.max(peak, Math.abs((int) s));
             LoopMath.fadeEdges(take, RATE / 300);
+            float[] shape = new float[160];
+            for (int i = 0; i < take.length; i++) {
+                int slot = (int) ((long) i * shape.length / take.length);
+                shape[slot] = Math.max(shape[slot], Math.abs(take[i]) / 32768f);
+            }
+            peaks = shape;
+            loopBpm = bpm;
             loop = take;
+            state = PLAYING;
             say("Looping. Level " + (peak * 100 / 32768) + "%"
                     + (peak < 300 ? " (silent: check USB AUDIO and the FM-1)" : ""));
-            playThread = new Thread(() -> play(from, BEATS * beat), "play");
+            playThread = new Thread(() -> play(from, beats * beat), "play");
             playThread.start();
         } finally {
             rec.stop();
             rec.release();
+            if (state != PLAYING) state = IDLE;
         }
     }
 
@@ -232,8 +289,9 @@ final class Engine {
                 if (!synced) { pos = target; error = 0; synced = true; }
             }
             pos = LoopMath.render(data, block, pos, error);
+            track.setVolume(level);
             // Silent until the output can tell us its timing.
-            if (!synced) java.util.Arrays.fill(block, (short) 0);
+            if (!synced || System.nanoTime() < startNs) java.util.Arrays.fill(block, (short) 0);
             int n = track.write(block, 0, block.length);
             if (n < 0) break;
             written += n / 2;
@@ -246,6 +304,7 @@ final class Engine {
     void stop() {
         // Stop is always sent, so it also works after a failed take.
         running = false;
+        state = IDLE;
         for (Thread t : new Thread[] {clockThread, recordThread, playThread}) {
             if (t == null) continue;
             try { t.join(1000); } catch (InterruptedException ignored) { }

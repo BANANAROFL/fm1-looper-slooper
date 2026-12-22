@@ -10,11 +10,11 @@
 2. Turn on Developer options and USB debugging on the phone (Android 10 or later).
 3. The FM-1 uses the phone's USB port, so either use Wireless debugging,
    or install over a cable first, then unplug and connect the FM-1.
-4. Run. Plug in the FM-1, tap Connect, then Record 4 bars.
+4. Run. Plug in the FM-1, tap Connect, then the red record button.
 
 ## What should happen
 The FM-1 starts, one bar of count-in, 4 bars recorded, then the loop plays on the
-phone speaker while the FM-1 keeps playing. Move "Loop timing" until they line up.
+phone speaker while the FM-1 keeps playing. Drag the TIMING knob until they line up.
 Stop stops both.
 
 ## Report back
