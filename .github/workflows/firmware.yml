@@ -1,0 +1,76 @@
+name: Build SLOOP with controller mode
+on:
+  push:
+    branches: [sloop-controller]
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  SLOOP_COMMIT: bac9c05ea7627449405aa10e48da21d75b6c8c56   # SLOOP 2.8.5
+jobs:
+  firmware:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get SLOOP and add controller mode
+        run: |
+          git clone -q https://github.com/isod89/sloop-fm1 "$RUNNER_TEMP/sloop"
+          git -C "$RUNNER_TEMP/sloop" checkout -q "$SLOOP_COMMIT"
+          git -C "$RUNNER_TEMP/sloop" apply "$GITHUB_WORKSPACE/sloop-controller/controller-mode.patch"
+          tar -C "$RUNNER_TEMP" --exclude=.git -czf "$RUNNER_TEMP/sloop-sampler-source.tar.gz" sloop
+      - name: Get the JieLi compiler and SDK
+        run: |
+          python3 -m pip install -q Pillow
+          "$RUNNER_TEMP/sloop/tools/get_toolchain.sh"
+          git clone -q --depth 1 --branch AC79NN_SDK_V1.2.1_2023-12-13 https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK.git "$HOME/fw-AC79_AIoT_SDK"
+      - name: Build
+        working-directory: ${{ runner.temp }}/sloop
+        run: ./build.sh
+      # Some of SLOOP's own tests fail without any change, so compare against an unchanged copy:
+      # the build stops only for a test that controller mode breaks.
+      - name: SLOOP's tests and the controller mode test
+        working-directory: ${{ runner.temp }}
+        run: |
+          sudo apt-get install -y -q valgrind > /dev/null
+          suite() {
+            sed -i 's/^run() { echo "== $1"; shift; "$@" || fail=1; }$/run() { echo "== $1"; n="$1"; shift; "$@" || { fail=1; echo "$n" >> build\/failed.txt; }; }/' "$1/tests/run_tests.sh"
+            grep -q 'failed.txt' "$1/tests/run_tests.sh"
+            (cd "$1" && tests/run_tests.sh 2>&1) | tee "$1.log" || true
+            grep -qE '^(ALL HOST TESTS PASSED|HOST TESTS FAILED)$' "$1.log"   # the suite ran to its end
+            touch "$1/build/failed.txt"
+          }
+          suite sloop
+          if [ -s sloop/build/failed.txt ]; then
+            git clone -q https://github.com/isod89/sloop-fm1 base && git -C base checkout -q "$SLOOP_COMMIT"
+            (cd base && ./build.sh)
+            suite base
+            echo "--- failing with controller mode:"; cat sloop/build/failed.txt
+            echo "--- failing without it:"; cat base/build/failed.txt
+            if grep -vxF -f base/build/failed.txt sloop/build/failed.txt; then
+              echo "controller mode breaks the tests listed above"; exit 1
+            fi
+          fi
+      - name: Package and installer page
+        working-directory: ${{ runner.temp }}/sloop
+        run: |
+          python3 web/make_site.py build/felucca.fwsc 2.8.5-ctl "$RUNNER_TEMP/site"
+          python3 "$GITHUB_WORKSPACE/sloop-controller/make_installer.py" "$RUNNER_TEMP/site" "$RUNNER_TEMP/out/install-sloop-sampler.html"
+          cp build/felucca.fwsc "$RUNNER_TEMP/out/sloop-sampler-2.8.5.fwsc"
+          cp "$RUNNER_TEMP/sloop-sampler-source.tar.gz" "$RUNNER_TEMP/out/"
+      - name: Check the installer page accepts its package
+        run: |
+          google-chrome --headless --disable-gpu --virtual-time-budget=8000 \
+            --dump-dom "file://$RUNNER_TEMP/out/install-sloop-sampler.html" > "$RUNNER_TEMP/dom.html"
+          grep -q '>SLOOP 2.8.5-ctl<' "$RUNNER_TEMP/dom.html"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sloop-sampler
+          path: ${{ runner.temp }}/out
+      - name: Publish as a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "sloop-sampler-$GITHUB_RUN_NUMBER" "$RUNNER_TEMP"/out/* --prerelease \
+            --title "SLOOP with controller mode, build $GITHUB_RUN_NUMBER" \
+            --notes "SLOOP 2.8.5 plus controller mode for the FM1 Sampler app. Not yet tried on a real FM-1. See sloop-controller/README.md on the sloop-controller branch before installing." \
+            --target "$GITHUB_SHA"
